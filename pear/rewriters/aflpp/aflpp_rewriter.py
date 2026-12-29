@@ -38,6 +38,7 @@ from ...arch_utils.windows_utils import (WindowsUtils, WindowsX64Utils, WindowsX
 from ..rewriter import Rewriter
 from .comparison_splitting import (
     AddAFLPlusPlusComparisonInsPass,
+    AddAFLPlusPlusComparisonRangePass,
     AddAFLPlusPlusComparisonFuncPass
 )
 
@@ -156,6 +157,13 @@ class AFLPlusPlusRewriter(Rewriter):
             '--laf-mode', '--split-comparisons', default=False, action='store_true', required=False,
             help="Enable comparison instruction and string comparison splitting."
         )
+        parser.add_argument(
+            '--laf-ranges', '--split-ranges', default=False, action='store_true', required=False,
+            help=textwrap.dedent('''\
+                Also give feedback on how close greater/less-than comparisons
+                are to equal, byte by byte. Can be used without --laf-mode.
+            ''')
+        )
 
     @staticmethod
     def name():
@@ -191,7 +199,7 @@ class AFLPlusPlusRewriter(Rewriter):
         self.sharedmem_call_function: str | None = args.sharedmem_call_function
 
         self.laf_mode: bool = args.laf_mode
-
+        self.laf_ranges: bool = args.laf_ranges
 
     def rewrite(self) -> gtirb.IR:
         if self.shmem_hook_name:
@@ -205,10 +213,12 @@ class AFLPlusPlusRewriter(Rewriter):
         ]
 
         if self.laf_mode:
-            pre_passes += [
-                AddAFLPlusPlusComparisonInsPass(),
-                AddAFLPlusPlusComparisonFuncPass(AddAFLPlusPlusPass.tracing_asm(inline=True)),
-            ]
+            pre_passes.append(AddAFLPlusPlusComparisonInsPass())
+        if self.laf_ranges:
+            # before the string functions, as their loops have such comparisons too
+            pre_passes.append(AddAFLPlusPlusComparisonRangePass())
+        if self.laf_mode:
+            pre_passes.append(AddAFLPlusPlusComparisonFuncPass(AddAFLPlusPlusPass.tracing_asm(inline=True)))
 
         for p in pre_passes:
             manager = PassManager()

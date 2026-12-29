@@ -1,8 +1,8 @@
 # pyright: reportAttributeAccessIssue=false
 
 """
-Passes that split comparisons into single bytes (--laf-mode), so that AFL++ gets feedback
-on partial matches. Named after the laf-intel LLVM passes, which do the same at compile time.
+Passes that split comparisons into single bytes (--laf-mode and --laf-ranges), so that AFL++
+gets feedback on partial matches. Named after the laf-intel LLVM passes, which do the same at compile time.
 """
 
 import re
@@ -789,6 +789,126 @@ class AddAFLPlusPlusComparisonInsPass(Pass):
         'rdx': ('dl', 'dh'),
         'rbx': ('bl', 'bh'),
     }
+
+class AddAFLPlusPlusComparisonRangePass(AddAFLPlusPlusComparisonInsPass):
+    """
+    Give AFL++ feedback on greater/less-than comparisons: before the comparison, compare
+    the operands byte by byte from the top and stop at the first difference. Each leading
+    byte in common reaches a new block, i.e. new coverage as the operands get closer.
+
+    The comparison and its jump stay as they are, so neither the flags nor the jump target
+    are affected. Signed comparisons need nothing special: operands with different signs
+    already differ in the top byte.
+    """
+    RANGE_JUMPS = {'ja', 'jae', 'jb', 'jbe', 'jg', 'jge', 'jl', 'jle'}
+
+    # 64, 32 and 16-bit names of the scratch registers
+    _SCRATCH_NAMES = {r: {8: r, 4: f'e{r[1:]}', 2: r[1:]} for r in ('rax', 'rcx', 'rdx')}
+
+    def begin_module(self, module, functions, rewriting_ctx):
+        self.decoder = GtirbInstructionDecoder(module.isa)
+        self.module = module
+
+        patch_count = 0
+        for func in functions:
+            for block in func.get_all_blocks():
+                found = self._find_range_comparison(block)
+                if found is None:
+                    continue
+                cmp_insn, disp_symbol = found
+                patch = self._build_range_patch(cmp_insn, disp_symbol)
+                if patch is None:
+                    continue
+                rewriting_ctx.register_insert(
+                    _SpecificLocationScope(block=block, offset=cmp_insn.address - block.address,
+                                           replacement_length=0),
+                    patch)
+                patch_count += 1
+
+        log.info(f"Adding feedback to {patch_count} greater/less-than comparisons ...")
+
+    def _find_range_comparison(self, block: gtirb.CodeBlock) -> Optional[tuple]:
+        '''
+        Checks if a block ends in a multi-byte cmp and a greater/less-than jump
+        :returns: the cmp and what its displacement refers to if that is symbolic, or None
+        '''
+        instructions = list(self.decoder.get_instructions(block))
+        if len(instructions) < 2 or instructions[-1].mnemonic not in self.RANGE_JUMPS:
+            return None
+        cmp_insn = instructions[-2]
+        if not self._is_qualifying_cmp(cmp_insn):
+            return None
+
+        op_size = self._get_mem_operand_size(cmp_insn) or self._get_reg_operand_size(cmp_insn)
+        if op_size is None or op_size <= 1:
+            return None
+
+        symbolic = self._get_symbolic_operands(cmp_insn)
+        disp_expr = symbolic.pop('disp', None)
+        disp_symbol = self._fmt_symbol(disp_expr) if disp_expr is not None else None
+        if symbolic or (disp_expr is not None and disp_symbol is None):
+            return None
+        return cmp_insn, disp_symbol
+
+    def _build_range_patch(self, cmp_insn, disp_symbol: Optional[str] = None) -> Optional[Patch]:
+        '''
+        Patch to insert before a cmp of any form
+        :param disp_symbol: what the displacement refers to if it is symbolic
+        :returns: a patch that preserves everything but the flags, which the cmp overwrites,
+            or None
+        '''
+        op_size   = self._get_mem_operand_size(cmp_insn) or self._get_reg_operand_size(cmp_insn)
+        immediate = self._get_immediate(cmp_insn)
+        regs      = [self._to_64bit(r) for r in self._get_all_reg_operands(cmp_insn)]
+        has_mem   = self._get_mem_operand_size(cmp_insn) is not None
+        mem       = self._get_mem_info(cmp_insn, disp_symbol) if has_mem else None
+        if None in regs or (has_mem and mem is None) or (len(regs) == 2 and regs[0] == regs[1]):
+            return None
+
+        # Values to compare. The memory operand is loaded first, while the registers in its
+        # address are intact, and not into the register it is compared with.
+        values = ([mem] if has_mem else []) + regs
+        first  = next(r for r in self._SCRATCH_NAMES if r != values[-1])
+        second = next(r for r in self._SCRATCH_NAMES if r != first)
+
+        lines = [
+            "lea rsp, [rsp - 0x90]", # below the red zone
+            f"mov QWORD PTR [rsp], {first}",
+            f"mov QWORD PTR [rsp+8], {second}",
+        ]
+        for scratch, value in zip((first, second), values):
+            if value is mem:
+                # original_rsp == current rsp + 0x90
+                addr = self._fmt_addr(mem, 0x90 if mem['base'] == 'rsp' else 0)
+                ptr = {8: 'QWORD', 4: 'DWORD', 2: 'WORD'}[op_size]
+                lines.append(f"mov {self._SCRATCH_NAMES[scratch][op_size]}, {ptr} PTR {addr}")
+            elif value == 'rsp':
+                lines.append(f"lea {scratch}, [rsp + 0x90]")
+            elif value != scratch:
+                lines.append(f"mov {scratch}, {value}")
+
+        done_lbl = f".Lrange_done_{uuid.uuid4().hex[:8]}"
+        # The lowest byte is left to the cmp itself
+        for idx in range(op_size - 1, 0, -1):
+            # rotate the next byte from the top into the lowest one
+            lines.append(f"rol {self._SCRATCH_NAMES[first][op_size]}, 8")
+            if immediate is None:
+                lines.append(f"rol {self._SCRATCH_NAMES[second][op_size]}, 8")
+                other = self._SCRATCH_BYTE_NAMES[second][0]
+            else:
+                other = hex(self._bytes_of(immediate, op_size)[idx])
+            lines.append(f"cmp {self._SCRATCH_BYTE_NAMES[first][0]}, {other}")
+            lines.append(f"jne {done_lbl}")
+
+        lines += [
+            # its own block, so that a match in the last byte compared is visible too
+            "nop",
+            f"{done_lbl}:",
+            f"mov {first}, QWORD PTR [rsp]",
+            f"mov {second}, QWORD PTR [rsp+8]",
+            "lea rsp, [rsp + 0x90]",
+        ]
+        return self._make_patch(lines)
 
 class AddAFLPlusPlusComparisonFuncPass(Pass):
     '''

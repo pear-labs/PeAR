@@ -40,11 +40,17 @@ Adds AFL++ instrumentation for fuzzing x64 Linux binaries.
     - This requires a writing a shared memory hook to transfer the testcase
       to the target program. See [hook.c](sharedmem_hook_template/hook.c) for an
       example.
+- Supports **comparison splitting** (laf mode): Splits multi-byte comparisons and
+  calls to `strcmp`, `memcmp`, etc. into single byte comparisons, so AFL++ gets
+  feedback on partial matches. Helps to get past checks for magic values. Based
+  on AFL++'s [laf-intel](https://github.com/AFLplusplus/AFLplusplus/blob/stable/instrumentation/README.laf-intel.md)
+  instrumentation.
 - Example usage:
   - `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++`
   - Deferred: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --deferred-fuzz-function process_input`
   - Deferred+persistent: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --deferred-fuzz-function process_input --persistent-mode-function process_input --persistent-mode-count 10000`
   - Deferred+persistent+sharedmem: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --deferred-fuzz-function process_input --persistent-mode-function process_input --persistent-mode-count 10000 --sharedmem-call-function process_input --sharedmem-obj hook.o`
+  - Comparison splitting: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --split-comparisons` (or `--laf-mode`)
 - Run `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ -h`
   for more options.
 

@@ -45,12 +45,17 @@ Adds AFL++ instrumentation for fuzzing x64 Linux binaries.
   feedback on partial matches. Helps to get past checks for magic values. Based
   on AFL++'s [laf-intel](https://github.com/AFLplusplus/AFLplusplus/blob/stable/instrumentation/README.laf-intel.md)
   instrumentation.
+- Supports **range splitting** (experimental): Gives AFL++ feedback on how close
+  the two sides of a multi-byte greater/less-than comparison are, one leading
+  byte at a time. Helps to get past checks against large limits, but makes the
+  binary slower. Can be used with or without comparison splitting.
 - Example usage:
   - `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++`
   - Deferred: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --deferred-fuzz-function process_input`
   - Deferred+persistent: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --deferred-fuzz-function process_input --persistent-mode-function process_input --persistent-mode-count 10000`
   - Deferred+persistent+sharedmem: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --deferred-fuzz-function process_input --persistent-mode-function process_input --persistent-mode-count 10000 --sharedmem-call-function process_input --sharedmem-obj hook.o`
   - Comparison splitting: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --split-comparisons` (or `--laf-mode`)
+  - Comparison+range splitting: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --split-comparisons --split-ranges` (or `--laf-mode --laf-ranges`)
 - Run `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ -h`
   for more options.
 

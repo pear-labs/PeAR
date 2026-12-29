@@ -99,3 +99,27 @@ def test_fuzz_address(tmp_path_factory: pytest.TempPathFactory, ir_cache: bool, 
 
     asm, _ = run_cmd(['objdump', '-d', '--disassemble=heap_reg', inst])
     assert b'<__afl_start_forkserver>' in asm, 'forkserver not started at the given address'
+
+@linux_only
+def test_range_splitting(tmp_path_factory: pytest.TempPathFactory, ir_cache: bool):
+    """Same results with --laf-ranges, and new coverage for each leading byte of the limit."""
+    build_dir = tmp_path_factory.mktemp('build')
+    out_dir = tmp_path_factory.mktemp('out')
+    bin_path = str(build_dir / 'ranges')
+    run_cmd(['gcc', '-O0', '-o', bin_path, str(TEST_DIR / 'ranges.c')])
+    split, log = instrument_program(bin_path, str(out_dir), ir_cache, ['--laf-ranges'])
+    assert 'Adding feedback to 8 greater/less-than comparisons' in log
+
+    # all of these are above the limit, so only the feedback tells them apart
+    getting_closer = ['7fffffff', '12ffffff', '1234ffff', '123456ff']
+    for value in getting_closer + ['0', '12345677', '12345678', '12345679', '80000000', 'ffffffff']:
+        expected, _ = run_cmd([bin_path, value])
+        out, r = run_cmd([split, value])
+        assert out == expected and r == 0, f'different result for {value}'
+
+    seen = set()
+    for value in getting_closer:
+        run_cmd(['afl-showmap', '-q', '-o', str(build_dir / 'map'), '--', split, value])
+        coverage = set((build_dir / 'map').read_text().split())
+        assert coverage - seen, f'no new coverage for {value}'
+        seen |= coverage

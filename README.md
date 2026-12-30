@@ -38,7 +38,7 @@ Adds AFL++ instrumentation for fuzzing x64 Linux binaries.
   - **Shared memory fuzzing**: Uses shared memory between the fuzzer and target
     program to transfer testcases, significantly improving performance
     - This requires a writing a shared memory hook to transfer the testcase
-      to the target program. See [hook.c](sharedmem_hook_template/hook.c) for an
+      to the target program. See [hook.c](utils/sharedmem_hook_template/hook.c) for an
       example.
 - Supports **comparison splitting** (laf mode): Splits multi-byte comparisons and
   calls to `strcmp`, `memcmp`, etc. into single byte comparisons, so AFL++ gets

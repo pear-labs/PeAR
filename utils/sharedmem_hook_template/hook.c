@@ -13,5 +13,5 @@ void __pear_sharedmem_hook(struct x86_64_regs *regs, uint8_t *input_buf, uint32_
         input_buf_len = 100;
 
     // Now we copy in AFL++'s generated test case.
-    memcpy(regs->rdi, input_buf, input_buf_len);
+    memcpy((void *) regs->rdi, input_buf, input_buf_len);
 }

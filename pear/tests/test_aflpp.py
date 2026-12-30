@@ -165,7 +165,7 @@ def run_aflpp_test(inst_prog: str, corpus: str, afl_out: str,
 
 def run_pear(pear_cmd: str) -> str:
     '''Run PeAR over binary and return instrumented binary'''
-    out, _ = run_cmd(pear_cmd.split(' '))
+    out, _ = run_cmd(pear_cmd.split())
     inst_prog = get_gen_binary_from_pear_output(out)
     # Check instrumented binary exists
     assert inst_prog != None and os.path.isfile(inst_prog), "Instrumented binary not found after PeAR was run"

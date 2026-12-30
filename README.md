@@ -8,25 +8,20 @@ instrumentation tools.
 
 
 ## Features
-**Multiplatform binary fuzzing and tracing.** Details on the specific rewriters
-PeAR implements are below. You should probably also use the `--ir-cache` option
-to cache the disassembled binary IR, but this is ommitted from the examples.
+**Multiplatform binary fuzzing and tracing.** Details on the specific
+rewriters PeAR implements are below. A rewriter is a custom binary
+instrumentation tool. You should probably also use the `--ir-cache` option to
+cache the disassembled binary IR, but this is ommitted from the examples.
 
 **Instrument binaries from anywhere.** PeAR ensures the instrumented binary
 preserves the original binary's properties (shared libraries, rpath, PIE, exec
-stack and stack size).  PeAR can also regenerate Windows and Linux binaries
-without having the shared libraries they use on the system it is running on.
-This makes it easy to instrument binaries from other systems.
+stack, stack size, etc). PeAR can also regenerate Windows and Linux binaries
+without access to the shared libraries they rely on. This makes it easy to
+instrument binaries from other systems.
 
 **Practical.** PeAR uses GTIRB, a highly powerful binary rewriting framework
 capable of succesfully instrumenting real-world binaries, even if they are
 stripped (e.g can succesfully instrument libxml2, openssh, nginx).
-
-**Import Ghidra function names.** PeAR can insert function names from Ghidra
-into stripped binaries. Use the [ghidra_get_function_names.py](pear/tools/ghidra_get_function_names.py) 
-script to generate a function address to name mapping, then pass that to the
-`--func-names` option when instrumenting a binary. Use the Identity rewriter if
-you'd just like to add the function names and nothing more.
 
 ### AFL++ Rewriter
 Adds AFL++ instrumentation for fuzzing x64 Linux binaries.
@@ -40,15 +35,25 @@ Adds AFL++ instrumentation for fuzzing x64 Linux binaries.
     - This requires a writing a shared memory hook to transfer the testcase
       to the target program. See [hook.c](utils/sharedmem_hook_template/hook.c) for an
       example.
-- Supports **comparison splitting** (laf mode): Splits multi-byte comparisons and
-  calls to `strcmp`, `memcmp`, etc. into single byte comparisons, so AFL++ gets
-  feedback on partial matches. Helps to get past checks for magic values. Based
-  on AFL++'s [laf-intel](https://github.com/AFLplusplus/AFLplusplus/blob/stable/instrumentation/README.laf-intel.md)
-  instrumentation.
-- Supports **range splitting** (experimental): Gives AFL++ feedback on how close
-  the two sides of a multi-byte greater/less-than comparison are, one leading
-  byte at a time. Helps to get past checks against large limits, but makes the
-  binary slower. Can be used with or without comparison splitting.
+- Supports **multithreaded programs**: Coverage is tracked separately for each
+  thread, so that switching threads doesn't look like new coverage to AFL++.
+- Supports **different tracing code**: `--edge-tracing` selects how edges are
+  recorded. The default, `multi-thread`, is good for most programs. To reduce
+  output binary size, try `multi-thread-mini` as well, and try `single-thread`
+  if the target has no threads. The performance of each edge tracing mode
+  really depends on the target program it is being applied to, so the best test
+  is to try them all and see what works best (but `multi-thread` is a good
+  default).
+- Supports **comparison splitting** (laf-intel mode): Splits multi-byte
+  comparisons and calls to `strcmp`, `memcmp`, etc. into single byte comparisons,
+  so AFL++ gets feedback on partial matches. Helps to get past checks for magic
+  values. Based on AFL++'s [laf-intel](https://github.com/AFLplusplus/AFLplusplus/blob/stable/instrumentation/README.laf-intel.md)
+  instrumentation. Makes the binary slower but on certain kinds of targets this
+  can really improve coverage.
+- Supports **range splitting**: Gives AFL++ feedback on how close the two sides
+  of a multi-byte greater/less-than comparison are. Helps to get past checks
+  against very large limits (which aren't generally too common in targets), but
+  makes the binary slower. Can be used with or without comparison splitting.
 - Example usage:
   - `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++`
   - Deferred: `./PeAR.sh --input-binary program --output-dir out --gen-binary AFL++ --deferred-fuzz-function process_input`
@@ -122,6 +127,14 @@ To use the wrappers yourself, run `source ./enable_wrappers.sh`. Then run
 4. (Optional but recommended) Create a virtual environment to run PeAR in.
 5. Install dependencies with `python -m pip install .`.
 6. Run `python -m pear -h` or `.\PeAR.bat -h` to get started.
+
+## Misc tools
+
+**Import Ghidra function names.** PeAR can insert function names from Ghidra
+into stripped binaries. Use the [ghidra_get_function_names.py](pear/tools/ghidra_get_function_names.py) 
+script to generate a function address to name mapping, then pass that to the
+`--func-names` option when instrumenting a binary. Use the Identity rewriter if
+you'd just like to add the function names and nothing more.
 
 ## Run tests
 To run tests on Windows, run: `pytest .\pear\ -v -rA -s --ir-cache IR_CACHE --vcvarsall-loc VCVARSALL_LOC --winafl32-afl-fuzz-loc AFL32_LOC --winafl64-afl-fuzz-loc AFL64_LOC`.

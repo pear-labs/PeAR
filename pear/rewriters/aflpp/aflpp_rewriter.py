@@ -45,6 +45,18 @@ from .comparison_splitting import (
 log = logging.getLogger(__name__)
 
 AFL_TRACE_FUNC = '__afl_trace'
+
+# Where each thread keeps the ID of its previous block. We can't easily add
+# thread local storage to an existing binary, so this uses a field in glibc's
+# thread header that glibc itself doesn't use (tcbhead_t.unused_vgetcpu_cache).
+# Assumes glibc - would need to find other TLS slots to appropriate for other c
+# libraries.
+# Keep in sync with afl-instrumentation.c.
+THREAD_PREV_BLOCK = 'dword ptr fs:[0x38]'
+
+# Ways to record edges, see --edge-tracing
+EDGE_TRACING_MODES = ['multi-thread', 'multi-thread-mini', 'single-thread']
+
 REG_BACKUP_LABEL = '__reg_backup'
 PERS_FUNC_BACKUP_LABEL = '__persistent_ret_backup'
 PERS_FIRST_PASS_LABEL = '__first_pass'
@@ -152,6 +164,27 @@ class AFLPlusPlusRewriter(Rewriter):
             help="Name of function to be called as sharedmem hook. Default: '__pear_sharedmem_hook'"
         )
 
+        # edge tracing
+        parser.add_argument(
+            '--edge-tracing', required=False,
+            choices=EDGE_TRACING_MODES,
+            help=textwrap.dedent('''\
+                Code that records which edges were taken. Which is fastest
+                depends on the program.
+                  multi-thread: tracks each thread separately, best for most
+                    programs.
+                  multi-thread-mini: the same with less code per block, but more
+                    instructions. Can be faster for programs that run a lot of
+                    different code, and slower for ones with tight loops.
+                  single-thread: all threads share one previous location.
+                    Coverage is wrong if the program uses several threads at
+                    once.
+                Multi threaded edge tracing currently assumes the target uses glibc.
+                Default: multi-thread, or single-thread if the target doesn't
+                import glibc (libc.so.6).
+            ''')
+        )
+
         # cmp and string splitting
         parser.add_argument(
             '--laf-mode', '--split-comparisons', default=False, action='store_true', required=False,
@@ -201,6 +234,17 @@ class AFLPlusPlusRewriter(Rewriter):
         self.laf_mode: bool = args.laf_mode
         self.laf_ranges: bool = args.laf_ranges
 
+        uses_glibc = 'libc.so.6' in _auxdata.libraries.get_or_insert(self.module)
+        self.edge_tracing: str | None = args.edge_tracing
+        if self.edge_tracing is None:
+            self.edge_tracing = 'multi-thread' if uses_glibc else 'single-thread'
+            if not uses_glibc:
+                log.warning("Can't find `libc.so.6` as an import, so using single-thread edge tracing."
+                            " If the program does use glibc, try `--edge-tracing multi-thread`.")
+        elif self.edge_tracing != 'single-thread' and not uses_glibc:
+            log.warning("Can't find `libc.so.6` as an import. Multi-threaded edge tracing only"
+                        " supports glibc, and can crash programs that don't use it.")
+
     def rewrite(self) -> gtirb.IR:
         if self.shmem_hook_name:
             utils.add_symbols_to_ir([self.shmem_hook_name], self.ir)
@@ -218,7 +262,8 @@ class AFLPlusPlusRewriter(Rewriter):
             # before the string functions, as their loops have such comparisons too
             pre_passes.append(AddAFLPlusPlusComparisonRangePass())
         if self.laf_mode:
-            pre_passes.append(AddAFLPlusPlusComparisonFuncPass(AddAFLPlusPlusPass.tracing_asm(inline=True)))
+            pre_passes.append(AddAFLPlusPlusComparisonFuncPass(AddAFLPlusPlusPass.tracing_asm(
+                self.edge_tracing != 'single-thread', inline=True)))
 
         for p in pre_passes:
             manager = PassManager()
@@ -256,7 +301,8 @@ class AFLPlusPlusRewriter(Rewriter):
             self.pers_mode_addr,
             self.pers_mode_cnt,
             self.shmem_call_addr,
-            self.shmem_hook_name
+            self.shmem_hook_name,
+            self.edge_tracing
         ))
         manager.run(self.ir)
 
@@ -295,6 +341,8 @@ class AFLPlusPlusRewriter(Rewriter):
         # Add -fPIC if the target binary is PIE (use -fPIC instead of -fPIE for ld compatibility)
         if is_pie(self.module):
             cmd.append('-fPIC')
+        if self.edge_tracing != 'single-thread':
+            cmd.append('-DPER_THREAD_PREV_LOC')
         cmd.extend(['-o', static_obj_path, obj_src_path])
         run_cmd(cmd)
 
@@ -398,7 +446,8 @@ class AddAFLPlusPlusPass(Pass):
                  pers_mode_addr: Optional[int],
                  pers_mode_cnt: Optional[int],
                  shmem_call_addr: Optional[int],
-                 shmem_hook_name: Optional[str]
+                 shmem_hook_name: Optional[str],
+                 edge_tracing: str
                  ):
         super().__init__()
         self.inline_tracing = inline_tracing
@@ -409,21 +458,47 @@ class AddAFLPlusPlusPass(Pass):
         self.pers_mode_cnt: int = pers_mode_cnt
         self.shmem_call_addr: int = shmem_call_addr
         self.shmem_hook_name: str = shmem_hook_name
+        self.edge_tracing = edge_tracing
         if not def_fuzz_addr:
             log.warning("No deferred fuzzing location; initialising at program entrypoint."
                         " For faster fuzzing, specify an initialisation point.")
 
     @staticmethod
-    def trace_asm(block_id: int, inline: bool, never_zero: bool = False) -> str:
+    def trace_asm(block_id: int, inline: bool, never_zero: bool, edge_tracing: str) -> str:
         '''
         Tracing asm.
         :param inline: should the trace be inlined
         :param never_zero: if inlined, should counter wrap to 1 instead of 0
         :param block_id: unique ID of block patch is being generated for
+        :param edge_tracing: one of EDGE_TRACING_MODES
         '''
+        if edge_tracing != 'single-thread' and not inline:
+            if edge_tracing == 'multi-thread':
+                # Swap the IDs here, so the trace function needs no other register
+                load_ids = f'''
+                    mov ecx, {THREAD_PREV_BLOCK}
+                    mov {THREAD_PREV_BLOCK}, {hex(block_id)}
+                '''
+            else:
+                # multi-thread-mini: the trace function does the rest
+                load_ids = f'mov ecx, {hex(block_id)}'
+            # Keep this short. It is in front of every block, and some jumps
+            # (loop, jrcxz) can only reach 128 bytes. mov, push and lea don't
+            # change the flags, so the trace function can save them.
+            return f'''
+                lea rsp, [rsp-0x80]                 # skip red zone
+                push rax
+                push rcx
+                {load_ids}
+                call {AFL_TRACE_FUNC}
+                pop rcx
+                pop rax
+                lea rsp, [rsp+0x80]
+            '''
+
         trace = f'call {AFL_TRACE_FUNC}'
         if inline:
-            trace = AddAFLPlusPlusPass.tracing_asm(inline=True, never_zero=never_zero)
+            trace = AddAFLPlusPlusPass.tracing_asm(edge_tracing != 'single-thread', inline=True, never_zero=never_zero)
         return f'''
             # Using lea + mov as it might be faster than consecutive pushes
             # Subtract stack past red-zone (keep it unmodified)
@@ -441,17 +516,30 @@ class AddAFLPlusPlusPass(Pass):
         '''
 
     @staticmethod
-    def trace_func_asm(never_zero: bool = False) -> str:
-        return AddAFLPlusPlusPass.tracing_asm(inline=False, never_zero=never_zero)
+    def trace_func_asm(never_zero: bool, edge_tracing: str) -> str:
+        '''
+        Function called by trace_asm to count an edge.
+        '''
+        if edge_tracing != 'multi-thread':
+            # multi-thread-mini and single-thread: trace_asm only put the current
+            # block in rcx
+            return AddAFLPlusPlusPass.tracing_asm(edge_tracing != 'single-thread', False, never_zero)
+        # trace_asm put the previous block in ecx, and stored the current one
+        return f'''
+            lahf
+            seto al
+            shr ecx, 1
+            xor ecx, {THREAD_PREV_BLOCK}                    # rcx = curr_block ^ (prev_block >> 1)
+            {AddAFLPlusPlusPass.count_edge_asm(never_zero)}
+            add al,0x7f
+            sahf
+            ret
+        '''
 
     @staticmethod
-    def tracing_asm(inline: bool = False, never_zero: bool = False) -> str:
+    def count_edge_asm(never_zero: bool) -> str:
         '''
-        Tracing code
-        Heavily inspired via afl-as assembly patches.
-        Small tweak to remove rdx dependency (makes it very slightly faster)
-        See insp here: https://github.com/mirrorer/afl/blob/master/afl-as.h
-        :param inline: if not inline, will add ret at end
+        Increment the counter of the edge in rcx (curr_loc ^ prev_loc)
         :param never_zero: if counters should wrap to 1 instead of 0
         '''
         inc_counter = 'inc byte ptr [rcx]'
@@ -460,18 +548,50 @@ class AddAFLPlusPlusPass(Pass):
                 add byte ptr [rcx], 0x1
                 adc byte ptr [rcx], 0x0 # map[index] = 1 on overflow
             ''')
+        return f'''
+            add rcx, qword ptr [rip + __afl_area_ptr]       # rcx = __afl_area_ptr[curr_loc ^ prev_loc]
+            {inc_counter}                                   # __afl_area_ptr[curr_loc ^ prev_loc]++
+        '''
+
+    @staticmethod
+    def tracing_asm(per_thread: bool, inline: bool = False, never_zero: bool = False) -> str:
+        '''
+        Tracing code
+        Heavily inspired via afl-as assembly patches.
+        Small tweak to remove rdx dependency (makes it very slightly faster)
+        See insp here: https://github.com/mirrorer/afl/blob/master/afl-as.h
+        :param per_thread: keep prev_loc per thread instead of in a global. With
+            a global, switching threads records edges between blocks of
+            different threads, which look like new coverage to AFL++.
+        :param inline: if not inline, will add ret at end
+        :param never_zero: if counters should wrap to 1 instead of 0
+        '''
         ret = '' if inline else 'ret'
+        update_prev_loc = '''
+            xor rcx, qword ptr [rip + __afl_prev_loc]       # rcx = curr_loc ^ prev_loc 
+            xor qword ptr [rip + __afl_prev_loc], rcx       # prev_loc = curr_loc
+            shr qword ptr [rip + __afl_prev_loc], 1         # prev_loc = curr_loc >> 1
+        '''
+        if per_thread:
+            # Loads and stores the previous block only once, as changing it in
+            # place (xor, shr) is slow for fs addresses
+            # This is the 'multi-thread-mini' trace code
+            update_prev_loc = f'''
+                push rdx
+                mov edx, {THREAD_PREV_BLOCK}
+                mov {THREAD_PREV_BLOCK}, ecx
+                shr edx, 1
+                xor ecx, edx                                # rcx = curr_block ^ (prev_block >> 1)
+                pop rdx
+            '''
         return f'''
             # Store flags on stack (faster than pushf)
             lahf
             seto al
             
-            xor rcx, qword ptr [rip + __afl_prev_loc]       # rcx = curr_loc ^ prev_loc 
-            xor qword ptr [rip + __afl_prev_loc], rcx       # prev_loc = curr_loc
-            shr qword ptr [rip + __afl_prev_loc], 1         # prev_loc = curr_loc >> 1
-            add rcx, qword ptr [rip + __afl_area_ptr]       # rcx = __afl_area_ptr[curr_loc ^ prev_loc]
-            {inc_counter}                                   # __afl_area_ptr[curr_loc ^ prev_loc]++
-            
+            {update_prev_loc}
+            {AddAFLPlusPlusPass.count_edge_asm(never_zero)}
+
             # Return
             add al,0x7f
             sahf
@@ -604,8 +724,8 @@ class AddAFLPlusPlusPass(Pass):
                 AFL_TRACE_FUNC,
                 Patch.from_function(
                     partial (
-                        lambda nz, _: AddAFLPlusPlusPass.trace_func_asm(nz),
-                    self.never_zero),
+                        lambda nz, et, _: AddAFLPlusPlusPass.trace_func_asm(nz, et),
+                    self.never_zero, self.edge_tracing),
                     Constraints(x86_syntax=X86Syntax.INTEL)
                 )
             )
@@ -621,8 +741,8 @@ class AddAFLPlusPlusPass(Pass):
                     SingleBlockScope(blocklist[0], BlockPosition.ENTRY),
                     Patch.from_function(
                         partial(
-                            lambda id, it, nz, _: AddAFLPlusPlusPass.trace_asm(id, it, nz),
-                        block_id, self.inline_tracing, self.never_zero),
+                            lambda id, it, nz, et, _: AddAFLPlusPlusPass.trace_asm(id, it, nz, et),
+                        block_id, self.inline_tracing, self.never_zero, self.edge_tracing),
                         Constraints(x86_syntax=X86Syntax.INTEL)
                     )
                 )

@@ -369,11 +369,17 @@ class LinuxUtils(ArchUtils):
         # Ommiting -pie creates non pie so we just do that
         pie_cmd = ['-pie'] if is_pie(ir.modules[0]) else []
 
+        # Keep the lookup table for exception handlers if the original binary has
+        # one. gcc asks ld for it, but we call ld ourselves. Without it, C++
+        # programs abort on their first exception.
+        has_eh_frame_hdr = any(s.name == '.eh_frame_hdr' for s in ir.modules[0].sections)
+        eh_frame_cmd = ['--eh-frame-hdr'] if has_eh_frame_hdr else []
+
         # Link it all together
         binary_path = f'{output}.exe'
         bin_name = f'{basename}.exe'
         extra_link = [] if not obj_link else obj_link
-        cmd = ['ld', '-o', bin_name, obj_name] + extra_link + dummy_libs + pie_cmd + exec_stack_cmd + ['-z', 'relro'] + stack_size_cmd + rpath_cmd
+        cmd = ['ld', '-o', bin_name, obj_name] + extra_link + dummy_libs + pie_cmd + exec_stack_cmd + eh_frame_cmd + ['-z', 'relro'] + stack_size_cmd + rpath_cmd
         run_cmd(cmd, working_dir=working_dir)
 
         log.info(f'Generated binary saved to: {binary_path}')

@@ -108,6 +108,29 @@ def test_linux_identity_complex(tmp_path_factory: pytest.TempPathFactory,
     expected_libraries = ['libc.so.6', 'libfoo.so', 'libnothing.so', 'libnothing2.so']
     assert set(libraries) == set(expected_libraries)
 
+@linux_only
+@pytest.mark.parametrize('rewriter', ['Identity', 'AFL++'])
+@pytest.mark.parametrize('pie', [True, False], ids=['pie', 'no-pie'])
+def test_linux_exceptions(tmp_path_factory: pytest.TempPathFactory,
+                          ir_cache: bool, pie: bool, rewriter: str):
+    """C++ exceptions must still be caught in the generated binary."""
+    build_dir = tmp_path_factory.mktemp('build')
+    out_dir = tmp_path_factory.mktemp('out')
+    binary = str(build_dir / 'exceptions')
+    run_cmd(['g++', '-pie' if pie else '-no-pie', '-o', binary,
+             str(TEST_IDENTIY_DIR / 'exceptions.cpp')])
+
+    ir_cache_arg = ['--ir-cache', ir_cache] if ir_cache else []
+    pear_cmd = [sys.executable, '-m', 'pear'] + ir_cache_arg + \
+        ['--input-binary', binary, '--output-dir', str(out_dir), '--gen-binary', rewriter]
+    out, _ = run_cmd(pear_cmd)
+    generated = get_gen_binary_from_pear_output(out)
+
+    out, r = run_cmd([generated])
+    assert r == 0 and out == b'ok\n'
+    out, r = run_cmd([generated, 'throw'])
+    assert r == 0 and out == b'caught: too many arguments\n'
+
 def run_docker_test(docker_image: str,
                     bin_path: str,
                     call_args: list[str],

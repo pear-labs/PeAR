@@ -46,6 +46,16 @@ u32 cycle_cnt;
 extern u32 *__afl_fuzz_len;
 extern u8 *__afl_fuzz_ptr;
 
+/* Forget the previous location. By default the tracing code keeps it per thread
+   (see THREAD_PREV_BLOCK in aflpp_rewriter.py) */
+static void reset_prev_loc(void) {
+#ifdef PER_THREAD_PREV_LOC
+    __asm__ volatile("movl $0, %fs:0x38");
+#else
+    __afl_prev_loc = 0;
+#endif
+}
+
 // new
 uint32_t __document_mutation_counter = 0;
 
@@ -61,7 +71,7 @@ int __afl_persistent_loop(unsigned int max_cnt) {
        before the loop. */
     memset(__afl_area_ptr, 0, __afl_map_size);
     __afl_area_ptr[0] = 1;
-    __afl_prev_loc = 0;
+    reset_prev_loc();
 
     cycle_cnt = max_cnt;
     first_pass = 0;
@@ -78,7 +88,7 @@ int __afl_persistent_loop(unsigned int max_cnt) {
 
     // Parent will have reset shared mem for us
     __afl_area_ptr[0] = 1;
-    __afl_prev_loc = 0;
+    reset_prev_loc();
 
     return 1;
 

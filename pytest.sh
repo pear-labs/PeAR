@@ -4,6 +4,8 @@
 source ./enable_wrappers.sh
 
 pytest  "$@"
+status=$?
 
 # remove commands
 deactivate_wrappers
+exit $status

@@ -151,5 +151,10 @@ I recommend using the `-v -rA -s` arguments with pytest so you can see the tests
 as they run live, including the WinAFL/AFL++ UI as the instrumented test
 binaries get run. If you want to hide this UI, use `--hide-afl-ui`.
 
+To run the tests in parallel, which is much faster, add `-n auto --dist worksteal`:
+`./pytest.sh pear/tests -n auto --dist worksteal --ir-cache IR_CACHE`. This only
+shows the output of tests that fail (or of all tests at the end, with `-rA`), so
+leave it out to watch a test live.
+
 ## Further reading
 > Alvin Charles, Adrian Herrera, Peter Oslington, and Alwen Tiu. *PeAR: A Static Binary Rewriting Framework for Binary-Only Fuzzing.* arXiv:2606.02126 [cs.CR], June 2026. https://arxiv.org/abs/2606.02126

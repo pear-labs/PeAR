@@ -71,5 +71,10 @@ def ddisasm(binary: str, output: str, ir_cache: Optional[str]=None,
     # store in cache
     if ir_cache:
         assert cache_fname is not None
-        shutil.copy(output, os.path.join(ir_cache, cache_fname))
+        # copy, then rename, so that a PeAR running at the same time never finds
+        # half a file
+        cache_path = os.path.join(ir_cache, cache_fname)
+        tmp_path = f"{cache_path}.{os.getpid()}.tmp"
+        shutil.copy(output, tmp_path)
+        os.replace(tmp_path, cache_path)
         log.info("Added IR to cache")

@@ -9,6 +9,7 @@ dependencies = [
     "gtirb-rewriting>=0.4.1",
     "pefile",
     "pytest",
+    "pytest-xdist",
 ]
 
 [build-system]

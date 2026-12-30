@@ -109,7 +109,7 @@ def prepare_libxml2(tmp_path_factory: pytest.TempPathFactory) -> TargetProgram:
     run_cmd(configure_cmd.split(' '), working_dir=str(working))
 
     # Build
-    build_cmd = f"cmake --build {build_dir}"
+    build_cmd = f"cmake --build {build_dir} --parallel"
     run_cmd(build_cmd.split(' '), working_dir=str(working))
 
     # Check xmllint exists after build

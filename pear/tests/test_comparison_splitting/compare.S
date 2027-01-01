@@ -1,6 +1,7 @@
 /* One function for each kind of comparison that gets split:
  *     int NAME(char *heap, uint64_t index, uint64_t value)
  * Returns 2 if the operands are equal and 1 if not, using both je and jne. */
+    .file "compare.S"           /* otherwise it's gcc's temporary file, and every build is different */
     .intel_syntax noprefix
 
 .macro compare name:req, operands:vararg

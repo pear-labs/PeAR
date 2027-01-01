@@ -45,6 +45,24 @@ def test_linux_identity_simple(tmp_path_factory: pytest.TempPathFactory,
     assert r == 0 and b'foo is: 42\n' in out and b'foo is: 420\n' in out
 
 @linux_only
+def test_ddisasm_threads(tmp_path_factory: pytest.TempPathFactory):
+    """ddisasm must produce a working IR with several threads."""
+    build_dir = tmp_path_factory.mktemp('build')
+    out_dir = tmp_path_factory.mktemp('out')
+    shutil.copytree(TEST_IDENTIY_DIR, build_dir, dirs_exist_ok=True)
+    run_cmd(BUILD_LIBFOO, working_dir=str(build_dir))
+    run_cmd(BUILD_FOO_BASE, working_dir=str(build_dir))
+
+    # no IR cache, so that ddisasm has to run
+    out, _ = run_cmd([sys.executable, '-m', 'pear', '--ddisasm-threads', '4',
+                      '--input-binary', str(build_dir / BIN_NAME), '--output-dir', str(out_dir),
+                      '--gen-binary', 'Identity'])
+    assert b' -j 4 ' in out
+    identity = get_gen_binary_from_pear_output(out)
+    out, r = run_cmd([identity], env_vars={'LD_LIBRARY_PATH': str(build_dir)})
+    assert r == 0 and b'foo is: 42\n' in out
+
+@linux_only
 def test_linux_identity_complex(tmp_path_factory: pytest.TempPathFactory,
                          ir_cache: bool):
     build_dir = tmp_path_factory.mktemp('build')

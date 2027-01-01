@@ -1,7 +1,6 @@
 # pyright: reportAttributeAccessIssue=false
 
 import os
-import json
 import uuid
 import random
 import shutil
@@ -26,14 +25,11 @@ from gtirb_rewriting import (
     BlockPosition,
     SingleBlockScope
 )
-import gtirb_rewriting._auxdata as _auxdata
-from gtirb_capstone.instructions import GtirbInstructionDecoder
 
 from ... import utils
 from ... import DUMMY_LIB_NAME
-from ...utils import run_cmd, get_codeblock_to_address_mappings, align_section, is_pie
-from ...arch_utils.linux_utils import LinuxUtils, LinuxX64Utils, LinuxARM64Utils, SwitchData
-from ...arch_utils.windows_utils import (WindowsUtils, WindowsX64Utils, WindowsX86Utils)
+from ...utils import run_cmd, align_section, is_pie
+from ...arch_utils.linux_utils import LinuxUtils, LinuxX64Utils, SwitchData
 
 from ..rewriter import Rewriter
 from .comparison_splitting import (

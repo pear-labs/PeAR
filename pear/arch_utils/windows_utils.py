@@ -4,7 +4,7 @@ import logging
 from typing import Optional
 
 from .arch_utils import ArchUtils
-from ..utils import run_cmd, check_executables_exist, find_symbol
+from ..utils import run_cmd, check_executables_exist
 from .. import DUMMY_LIB_NAME
 
 import gtirb_rewriting._auxdata as _auxdata

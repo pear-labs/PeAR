@@ -100,6 +100,11 @@ Hint: running a docker container? Check volume mount location')
         else:
             return f
 
+    def positive_int(n):
+        if not n.isdigit() or int(n) < 1:
+            raise argparse.ArgumentTypeError(f'"{n}" is not a positive number')
+        return int(n)
+
     input = required.add_mutually_exclusive_group(required=True)
     input.add_argument(
         '--input-ir', type=path_exists,
@@ -127,6 +132,14 @@ Hint: running a docker container? Check volume mount location')
             Hint file to use with ddisasm.
             See https://github.com/GrammaTech/ddisasm/blob/main/doc/source/GENERAL/5-AdvancedUsage.md
             for details.
+        ''')
+    )
+    optional.add_argument(
+        '--ddisasm-threads', required=False, type=positive_int, default=1,
+        metavar='N',
+        help= textwrap.dedent('''\
+            Number of threads for ddisasm to use. Default is 1. Max recommended
+            is 4, with more threads than that ddisasm tends to get slower.
         ''')
     )
     optional.add_argument(
@@ -205,7 +218,8 @@ def main():
             args.input_binary,
             ir_file,
             ir_cache=args.ir_cache,
-            hints=args.hints if args.hints else None
+            hints=args.hints if args.hints else None,
+            threads=args.ddisasm_threads
         )
         args.input_ir = ir_file
 

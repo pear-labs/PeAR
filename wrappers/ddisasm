@@ -1,9 +1,9 @@
 #!/bin/sh
 
 # runs ddisasm via docker
-# supports optional: --hints <file>, --debug-dir <dir>
+# supports optional: --hints <file>, --debug-dir <dir>, -j <threads>
 # assumes command format:
-#   ddisasm INPUT_FILE [--hints HINTS_FILE] [--debug-dir DIR] OPTION OUTPUT_FILE
+#   ddisasm INPUT_FILE [--hints HINTS_FILE] [--debug-dir DIR] [-j THREADS] OPTION OUTPUT_FILE
 
 USER_ID=$(id -u)
 GROUP_ID=$(id -g)
@@ -27,6 +27,7 @@ hints_mount=""
 hints_arg=""
 debug_mount=""
 debug_arg=""
+threads_arg=""
 
 shift 1
 
@@ -51,6 +52,10 @@ while [ "$#" -gt 2 ]; do
             debug_arg="--debug-dir /debug"
             shift 2
             ;;
+        -j)
+            threads_arg="-j $2"
+            shift 2
+            ;;
         *)
             break
             ;;
@@ -71,4 +76,4 @@ docker run --rm \
     $(eval echo $hints_mount) \
     $(eval echo $debug_mount) \
     grammatech/ddisasm \
-    ddisasm /input/"$input_basename" $hints_arg $debug_arg "$option" /output/"$output_basename"
+    ddisasm /input/"$input_basename" $hints_arg $debug_arg $threads_arg "$option" /output/"$output_basename"

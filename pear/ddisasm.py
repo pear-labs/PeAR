@@ -25,7 +25,8 @@ def md5(fname: str) -> str:
 
 
 def ddisasm(binary: str, output: str, ir_cache: Optional[str]=None,
-            hints: Optional[str]=None, hide: Optional[bool]=False):
+            hints: Optional[str]=None, hide: Optional[bool]=False,
+            threads: int=1):
     """
     Generate GTIRB IR of binary using ddisasm. Use cache if specified.
 
@@ -34,6 +35,7 @@ def ddisasm(binary: str, output: str, ir_cache: Optional[str]=None,
     :param ir_cache: Location of IR cache
     :param hints: Hints file to pass to ddisasm
     :param hide: True to hide output
+    :param threads: Number of threads for ddisasm to use
     """
 
     cache_fname = None
@@ -54,9 +56,12 @@ def ddisasm(binary: str, output: str, ir_cache: Optional[str]=None,
 
     # disassemble binary
     assert check_executables_exist(['ddisasm']), "ddisasm not found"
-    cmd = ["ddisasm", binary, "--ir", output]
+    cmd = ["ddisasm", binary]
     if hints:
-        cmd = ["ddisasm", binary, "--hints", hints, "--ir", output]
+        cmd += ["--hints", hints]
+    if threads != 1:
+        cmd += ["-j", str(threads)]
+    cmd += ["--ir", output]
     run_cmd(cmd, should_print=not hide)
     if hints:
         log.warning("ir cache does not cache hints file, remove cached ir if hints change.")

@@ -1,6 +1,7 @@
 import os
 import sys
 import glob
+import json
 import pytest
 import shutil
 import textwrap
@@ -13,6 +14,7 @@ from enum import Enum
 from typing import NamedTuple
 
 from ..utils import run_cmd, check_executables_exist
+from ..ddisasm import ddisasm
 from .conftest import linux_only, get_gen_binary_from_pear_output
 
 # TODO: this has too much copied code from test_winafl.py.
@@ -105,7 +107,10 @@ def prepare_libxml2(tmp_path_factory: pytest.TempPathFactory) -> TargetProgram:
 
     # Configure (statically link and skip optional shared libs)
     build_dir = 'libxml2-build'
-    configure_cmd = f"cmake -S libxml2 -B {build_dir} -D BUILD_SHARED_LIBS=OFF -D LIBXML2_WITH_ICONV=OFF -D LIBXML2_WITH_LZMA=OFF -D LIBXML2_WITH_PYTHON=OFF -D LIBXML2_WITH_ZLIB=OFF"
+    # Keep the temporary directory out of the binary, otherwise it's different in
+    # every test run and never found in the IR cache
+    prefix_map = f"-D CMAKE_C_FLAGS=-ffile-prefix-map={working}=."
+    configure_cmd = f"cmake {prefix_map} -S libxml2 -B {build_dir} -D BUILD_SHARED_LIBS=OFF -D LIBXML2_WITH_ICONV=OFF -D LIBXML2_WITH_LZMA=OFF -D LIBXML2_WITH_PYTHON=OFF -D LIBXML2_WITH_ZLIB=OFF"
     run_cmd(configure_cmd.split(' '), working_dir=str(working))
 
     # Build
@@ -133,8 +138,31 @@ def prepare_libxml2(tmp_path_factory: pytest.TempPathFactory) -> TargetProgram:
     )
 
 @pytest.fixture
-def prepare_test_program(request: pytest.FixtureRequest) -> TargetProgram:
-    return request.getfixturevalue(request.param)
+def prepare_test_program(request: pytest.FixtureRequest,
+                         tmp_path_factory: pytest.TempPathFactory,
+                         ir_cache: str | None) -> TargetProgram:
+    '''
+    Build test program, or use the one that another test of this run has built.
+    With pytest-xdist, tests run in several processes. The first one builds and
+    disassembles the program while the others wait.
+    '''
+    import fcntl # Linux only
+
+    shared_dir = tmp_path_factory.getbasetemp()
+    if 'PYTEST_XDIST_WORKER' in os.environ:
+        shared_dir = shared_dir.parent # each worker has its own directory in here
+
+    details = shared_dir / f'{request.param}.json'
+    with open(shared_dir / f'{request.param}.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX) # released when file is closed
+        if details.exists():
+            return TargetProgram(**json.loads(details.read_text()))
+        program = request.getfixturevalue(request.param)
+        if ir_cache:
+            # Add IR to cache, so the tests don't all disassemble the program
+            ddisasm(program.binary_path, str(tmp_path_factory.mktemp('ir') / 'ir.gtirb'), ir_cache)
+        details.write_text(json.dumps(program._asdict()))
+    return program
 
 def run_aflpp_test(inst_prog: str, corpus: str, afl_out: str,
                    hide_afl_ui: bool, arg: str = '@@') -> float:
@@ -173,78 +201,55 @@ def run_pear(pear_cmd: str) -> str:
 
 # see test_winafl_rewriter for explanation of the parametrization
 @linux_only
+@pytest.mark.parametrize('persistent', [False, True], ids=['deferred', 'persistent'])
 @pytest.mark.parametrize(
-    'prepare_test_program,arch',
+    'prepare_test_program,arch,sharedmem',
     [
-        ('prepare_befunge', gtirb.Module.ISA.X64),
-        ('prepare_simple',  gtirb.Module.ISA.X64),
-        ('prepare_libxml2', gtirb.Module.ISA.X64)
+        ('prepare_befunge', gtirb.Module.ISA.X64, False),
+        ('prepare_simple',  gtirb.Module.ISA.X64, False),
+        ('prepare_simple',  gtirb.Module.ISA.X64, True),
+        ('prepare_libxml2', gtirb.Module.ISA.X64, False)
     ],
-    ids=lambda p: p.name if isinstance(p, gtirb.Module.ISA) else p.split('_')[1],
+    ids=['befunge-X64', 'simple-X64', 'simple-X64-sharedmem', 'libxml2-X64'],
     indirect=['prepare_test_program']
 )
 def test_aflpp_rewriter(
     prepare_test_program: TargetProgram,
     arch: gtirb.Module.ISA,
+    sharedmem: bool,
+    persistent: bool,
     tmp_path_factory: pytest.TempPathFactory,
     hide_afl_ui: bool,
-    ir_cache: bool,
+    ir_cache: str | None,
 ):
+    '''
+    Fuzz program in deferred mode, optionally together with persistent mode
+    and/or shared memory fuzzing.
+    '''
     test_prog = prepare_test_program
-    progname = test_prog.name
-    binpath = test_prog.binary_path
     target_func = test_prog.target_func_name
-    corpus = test_prog.corpus
-    shmem_target = test_prog.shmem_target_func_name
-    shmem_hook = test_prog.shmem_hook_obj
-    supports_shmem = shmem_target and shmem_hook
+    fuzz_arg = '@@'
+    mode = 'deferred'
+    mode_args = ''
 
-    def out_dir():
-        return str(tmp_path_factory.mktemp('out'))
-
-    ir_cache_arg = ''
-    if ir_cache:
-        ir_cache_arg = f'--ir-cache {ir_cache}'
-
-    recap = 'To recap:\n'
-
-    # Test 1: deferred mode
-    pear_cmd = f'{sys.executable} -m pear {ir_cache_arg} --input-binary {binpath} --output-dir {out_dir()} --gen-binary AFL++ --deferred-fuzz-function {target_func}'
-    inst_prog = run_pear(pear_cmd)
-    def_mode_execs = run_aflpp_test(inst_prog, corpus, out_dir(), hide_afl_ui)
-    log = f'Using deferred mode, fuzzed {progname} at {def_mode_execs} execs per sec.'
-    print(log)
-    recap += log + '\n'
-    
-    # Test 2: deferred mode + persistent mode
-    pear_cmd = f'{sys.executable} -m pear {ir_cache_arg} --input-binary {binpath} --output-dir {out_dir()} --gen-binary AFL++ --deferred-fuzz-function {target_func} --persistent-mode-function {target_func} --persistent-mode-count 2147483647'
-    inst_prog = run_pear(pear_cmd)
-    pers_mode_execs = run_aflpp_test(inst_prog, corpus, out_dir(), hide_afl_ui)
-    log = f'Using deferred+persistent mode, fuzzed {progname} at {pers_mode_execs} execs per sec.'
-    print(log)
-    recap += log + '\n'
-
-    shmem_mode_execs = -1
-    if supports_shmem:
+    if sharedmem:
+        target_func = test_prog.shmem_target_func_name
+        assert target_func and test_prog.shmem_hook_obj, "sharedmem hook not found after build"
+        mode += '+sharedmem'
+        mode_args += f' --sharedmem-call-function {target_func} --sharedmem-obj {test_prog.shmem_hook_obj}'
         # Pick example file we will invoke program with so it will get to the
-        # part we have our shmem hook that gives it the AFL++ testcase. We just 
+        # part we have our shmem hook that gives it the AFL++ testcase. We just
         # pick a corpus file.
-        example = os.path.join(corpus, os.listdir(corpus)[0]) 
+        fuzz_arg = os.path.join(test_prog.corpus, os.listdir(test_prog.corpus)[0])
+    if persistent:
+        mode += '+persistent'
+        mode_args += f' --persistent-mode-function {target_func} --persistent-mode-count 2147483647'
 
-        # Test 3: deferred mode + shared memory fuzzing 
-        pear_cmd = f'{sys.executable} -m pear {ir_cache_arg} --input-binary {binpath} --output-dir {out_dir()} --gen-binary AFL++ --deferred-fuzz-function {shmem_target} --sharedmem-call-function {shmem_target} --sharedmem-obj {shmem_hook}'
-        inst_prog = run_pear(pear_cmd)
-        shmem_mode_execs = run_aflpp_test(inst_prog, corpus, out_dir(), hide_afl_ui, arg=example)
-        log = f'Using deferred+sharedmem mode, fuzzed {progname} at {shmem_mode_execs} execs per sec.'
-        print(log)
-        recap += log + '\n'
+    ir_cache_arg = f'--ir-cache {ir_cache}' if ir_cache else ''
+    out_dir = tmp_path_factory.mktemp('out')
+    pear_cmd = f'{sys.executable} -m pear {ir_cache_arg} --input-binary {test_prog.binary_path} --output-dir {out_dir} --gen-binary AFL++ --deferred-fuzz-function {target_func}{mode_args}'
+    inst_prog = run_pear(pear_cmd)
 
-        # Test 4: deferred mode + persistent mode + shared memory fuzzing 
-        pear_cmd = f'{sys.executable} -m pear {ir_cache_arg} --input-binary {binpath} --output-dir {out_dir()} --gen-binary AFL++ --deferred-fuzz-function {shmem_target} --persistent-mode-function {shmem_target} --persistent-mode-count 2147483647 --sharedmem-call-function {shmem_target} --sharedmem-obj {shmem_hook}'
-        inst_prog = run_pear(pear_cmd)
-        shmem_mode_execs = run_aflpp_test(inst_prog, corpus, out_dir(), hide_afl_ui, arg=example)
-        log = f'Using deferred+persistent+sharedmem mode, fuzzed {progname} at {shmem_mode_execs} execs per sec.'
-        print(log)
-        recap += log 
-
-    print(recap)
+    afl_out = str(tmp_path_factory.mktemp('afl_out'))
+    execs = run_aflpp_test(inst_prog, test_prog.corpus, afl_out, hide_afl_ui, arg=fuzz_arg)
+    print(f'Using {mode} mode, fuzzed {test_prog.name} at {execs} execs per sec.')

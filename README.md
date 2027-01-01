@@ -125,13 +125,15 @@ To use the wrappers yourself, run `source ./enable_wrappers.sh`. Then run
 
 ## Run tests
 To run tests on Windows, run: `pytest .\pear\ -v -rA -s --ir-cache IR_CACHE --vcvarsall-loc VCVARSALL_LOC --winafl32-afl-fuzz-loc AFL32_LOC --winafl64-afl-fuzz-loc AFL64_LOC`.
+To run tests on Linux, run: `./pytest.sh pear/ -v -rA -s --ir-cache IR_CACHE`
+To run tests in parallel on Linux, run: `./pytest.sh pear/ -n auto --dist worksteal --hide-afl-ui --ir-cache IR_CACHE`
 
 Windows Defender could prevent the tests from running correctly. To temporarily
 disable it while running tests, open the Windows Security app -> Virus and
 threat protection -> 'Manage settings' under Virus and threat protection
 settings -> turn off 'Real-time protection'.
 
-Running tests requires:
+Running tests on Windows requires:
 1. The location of your `vcvarsall.bat`. This is used to run the MSVC
 development environment, which is used to test PeAR with different
 architectures. On my computer the location is:
@@ -151,10 +153,9 @@ I recommend using the `-v -rA -s` arguments with pytest so you can see the tests
 as they run live, including the WinAFL/AFL++ UI as the instrumented test
 binaries get run. If you want to hide this UI, use `--hide-afl-ui`.
 
-To run the tests in parallel, which is much faster, add `-n auto --dist worksteal`:
-`./pytest.sh pear/tests -n auto --dist worksteal --ir-cache IR_CACHE`. This only
-shows the output of tests that fail (or of all tests at the end, with `-rA`), so
-leave it out to watch a test live.
+To run the tests in parallel, which is much faster, run with `-n auto --dist worksteal`.
+When running tests in parallel, don't use the `-v -rA -s` flags, so you can see
+the cumulative progress of the parallel tests.
 
 ## Further reading
 > Alvin Charles, Adrian Herrera, Peter Oslington, and Alwen Tiu. *PeAR: A Static Binary Rewriting Framework for Binary-Only Fuzzing.* arXiv:2606.02126 [cs.CR], June 2026. https://arxiv.org/abs/2606.02126
